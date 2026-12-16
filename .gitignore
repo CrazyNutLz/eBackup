@@ -1,4 +1,12 @@
 target/
+local-server/
+__pycache__/
+*.pyc
+*.jar
+*.zip
+*.key
+*.pem
+.env
 pom.xml.tag
 pom.xml.releaseBackup
 pom.xml.versionsBackup

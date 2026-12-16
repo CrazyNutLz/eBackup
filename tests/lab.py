@@ -5,9 +5,8 @@ import datetime, importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT.parent / "PersonalDimensionProfiler/build/lab"
 RESTORE = ROOT.parent / "PersonalDimensionRollback/scripts/rollback.py"
-SERVER = Path(r"G:\0---------服务端---------0\MCSS\servers\GTNH-290")
-ORIGINAL = SERVER / "plugins/[备份]ebackup-1.3.1.jar"
-BUILT = ROOT / "target/eBackup-1.3.1-nut.1.jar"
+sys.path.insert(0, str(ROOT))
+from build import SERVER, ORIGINAL_JAR as ORIGINAL, ARTIFACT as BUILT
 
 
 def write(path, content):

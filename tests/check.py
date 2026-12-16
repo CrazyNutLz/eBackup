@@ -4,9 +4,9 @@ import os, subprocess, sys, tempfile, zipfile, shutil, importlib.util
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from build import TARGET, ARTIFACT, SERVER
+from build import TARGET, ARTIFACT, CORE_JAR
 
-core = next(SERVER.glob("Crucible-*-server.jar"))
+core = CORE_JAR.resolve(strict=True)
 with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
     classes = Path(tmp) / "classes"
     fixture = Path(tmp) / "server"

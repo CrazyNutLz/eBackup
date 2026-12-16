@@ -9,7 +9,9 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
-SERVER = Path(r"G:\0---------服务端---------0\MCSS\servers\GTNH-290")
+SERVER = Path(os.environ.get("EBACKUP_SERVER", ROOT / "local-server"))
+ORIGINAL_JAR = Path(os.environ.get("EBACKUP_ORIGINAL", SERVER / "plugins/ebackup-1.3.1.jar"))
+CORE_JAR = Path(os.environ.get("EBACKUP_CORE", SERVER / "Crucible-1.7.10-staging-cd1de3d-dev-283-server.jar"))
 ORIGINAL = "77d4739d0e41fbe1c86b2638383ad07377226558401fd8b48d0cdbb7c493a9ab"
 VERSION = ET.parse(ROOT / "pom.xml").findtext("{*}version")
 TARGET = ROOT / "target"
@@ -72,7 +74,7 @@ def base_config(original):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--original", type=Path, default=SERVER / "plugins/[备份]ebackup-1.3.1.jar")
-    cli.add_argument("--core", type=Path, default=SERVER / "Crucible-1.7.10-staging-cd1de3d-dev-283-server.jar")
+    cli.add_argument("--original", type=Path, default=ORIGINAL_JAR)
+    cli.add_argument("--core", type=Path, default=CORE_JAR)
     args = cli.parse_args()
     build(args.original.resolve(strict=True), args.core.resolve(strict=True))
