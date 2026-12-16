@@ -43,6 +43,9 @@ final class WorldBackups {
     }
 
     void write(BackupArchive archive) throws Exception {
+        if (Bukkit.isPrimaryThread()) throw new IllegalStateException("Backup requires a worker");
+        WorldDataWait saver = WorldDataWait.detect(Bukkit.getServer().getClass().getClassLoader());
+        plugin.getLogger().info("Hodgepodge world-data wait=" + (saver == null ? "absent" : "enabled"));
         List<Job> jobs = sync(() -> {
             List<Job> all = new ArrayList<>();
             for (World world : Bukkit.getWorlds()) all.add(new Job(world));
@@ -53,7 +56,7 @@ final class WorldBackups {
         // and before the parent traversal, which prunes already visited directories.
         jobs.sort(Comparator.comparingInt((Job j) -> j.path.getNameCount()).reversed());
         int count = 0;
-        long waited = 0;
+        long waited = 0, ioWait = 0;
         Set<Path> scheduled = new HashSet<>();
         try {
             for (Job job : jobs) {
@@ -70,6 +73,11 @@ final class WorldBackups {
                     return null;
                 });
                 waited += System.nanoTime() - before;
+                if (saver != null) {
+                    long start = System.nanoTime();
+                    saver.await(job.name, () -> !plugin.stopping, 30000);
+                    ioWait += System.nanoTime() - start;
+                }
                 archive.addWorld(job.path);
                 count++;
             }
@@ -83,6 +91,6 @@ final class WorldBackups {
             }
         }
         plugin.getLogger().info("Worlds saved=" + count + ", scheduler wait including saves=" +
-                waited / 1_000_000 + " ms");
+                waited / 1_000_000 + " ms, world-data wait=" + ioWait / 1_000_000 + " ms");
     }
 }

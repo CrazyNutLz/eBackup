@@ -7,6 +7,36 @@ import java.util.logging.Logger;
 import java.util.zip.*;
 
 public final class ArchiveTest {
+    private static final class Saver {
+        private final Map<File, Object> pendingData = new HashMap<>(), failedData = new HashMap<>();
+        private boolean queued;
+    }
+
+    private static void testWait() throws Exception {
+        check(WorldDataWait.detect(ArchiveTest.class.getClassLoader()) == null, "unexpected mod");
+        Saver saver = new Saver();
+        WorldDataWait wait = new WorldDataWait(saver);
+        wait.await("ok", () -> true, 10);
+        // A job removed from the pending map can still be writing to disk.
+        saver.queued = true;
+        try {
+            wait.await("busy", () -> true, 20);
+            throw new AssertionError("ignored active writer");
+        } catch (IOException expected) { check(expected.getMessage().contains("busy"), "timeout"); }
+        try {
+            wait.await("stop", () -> false, 1000);
+            throw new AssertionError("ignored shutdown");
+        } catch (InterruptedException expected) { }
+        saver.queued = false;
+        saver.failedData.put(new File("failed.dat"), new Object());
+        try {
+            wait.await("failed", () -> true, 10);
+            throw new AssertionError("ignored failed write");
+        } catch (IOException expected) { check(expected.getMessage().contains("failed.dat"), "failure path"); }
+        check(saver.failedData.size() == 1, "changed Hodgepodge state");
+        System.out.println("PASS missing mod, active writer, timeout, cancellation, write failure");
+    }
+
     private static final Logger log = Logger.getAnonymousLogger();
     private static void check(boolean ok, String msg) {
         if (!ok) throw new AssertionError(msg);
@@ -30,6 +60,7 @@ public final class ArchiveTest {
             System.out.println("Large ZIP elapsed ms=" + (System.nanoTime() - start) / 1000000);
             return;
         }
+        testWait();
         Path world = root.resolve("World"), nested = world.resolve("PERSONAL_DIM_1100");
         Path backups = root.resolve("plugins/eBackup/backups");
         Path zip = backups.resolve("eBackup 2026-01-03.zip");
@@ -42,6 +73,15 @@ public final class ArchiveTest {
         file(root.resolve("config/secret.key"));
         file(root.resolve("config/not-secret.key"));
         file(nested.resolve("文件.txt"), (byte)42);
+        file(nested.resolve(".level.dat-old-2959510409066241391.tmp"));
+        file(nested.resolve(".level.dat-18446744073709551615.tmp"));
+        file(world.resolve(".forcedchunks.dat-12.tmp"));
+        file(world.resolve("data/.some-map.dat-old-89.tmp"));
+        file(nested.resolve("level.dat"), (byte)11);
+        file(nested.resolve("level.dat_old"), (byte)10);
+        file(world.resolve("opencomputers/.program.dat-123.tmp"));
+        file(world.resolve(".level.dat-old-keep.tmp"));
+        file(root.resolve("plugins/.level.dat-123.tmp"));
         Files.createDirectories(nested.resolve("empty"));
         byte[] large = new byte[250000];
         new Random(7).nextBytes(large);
@@ -65,7 +105,9 @@ public final class ArchiveTest {
                 if (!e.isDirectory()) found.add(name);
             }
             List<String> wanted = Arrays.asList("World/DIM12/keep", "World/PERSONAL_DIM_1100/文件.txt",
-                    "World/data/file.bin", "config/not-secret.key");
+                    "World/data/file.bin", "config/not-secret.key", "World/PERSONAL_DIM_1100/level.dat",
+                    "World/PERSONAL_DIM_1100/level.dat_old", "World/opencomputers/.program.dat-123.tmp",
+                    "World/.level.dat-old-keep.tmp", "plugins/.level.dat-123.tmp");
             check(found.size() == wanted.size() && found.containsAll(wanted), found.toString());
             check(z.getEntry("World/PERSONAL_DIM_1100/empty/").isDirectory(), "empty dir");
             check(z.getEntry("World/DIM12/keep").getSize() == 0, "empty file");

@@ -6,10 +6,13 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 import java.util.zip.*;
 
 /** One backup run. All filesystem traversal and compression happens on the worker. */
 final class BackupArchive {
+    private static final Pattern ROTATION = Pattern.compile("\\..+\\.dat-(?:old-)?[0-9]{1,20}\\.tmp");
+    private static final int MAX_RETRIES = 4;
     interface Plan {
         void write(BackupArchive archive) throws Exception;
     }
@@ -20,7 +23,7 @@ final class BackupArchive {
     private final Logger log;
     private final Set<Path> ignored = new HashSet<>(), visited = new HashSet<>();
     private final byte[] buffer = new byte[64 * 1024];
-    private int entries, files, skipped;
+    private int entries, files, skipped, temporary, retries;
     private long bytes;
     private final Map<String, Stats> stats = new HashMap<>();
 
@@ -97,6 +100,20 @@ final class BackupArchive {
         walk(root, false);
     }
 
+    // Hodgepodge stages both the new NBT and its previous version. Never open
+    // either staging file, including when it vanishes during attribute lookup.
+    private boolean rotating(Path path, boolean world) {
+        String file = path.getFileName().toString();
+        if (!file.startsWith(".") || !file.endsWith(".tmp")) return false;
+        if (!world && !path.startsWith(root.resolve("World"))) return false;
+        if (!file.startsWith(".level.dat-") && !file.startsWith(".forcedchunks.dat-")
+                && !file.startsWith(".labyrinth.dat-") && !file.startsWith(".labyrinth_v")
+                && !path.getParent().endsWith("data")) return false;
+        if (!ROTATION.matcher(file).matches()) return false;
+        temporary++;
+        return true;
+    }
+
     private void walk(Path start, boolean world) throws IOException {
         if (excluded(start)) return;
         // root, start and configured paths are canonical. Traverse without following links.
@@ -118,6 +135,7 @@ final class BackupArchive {
                 checkRunning();
                 if (ignored.contains(path)) return FileVisitResult.CONTINUE;
                 if (!attr.isRegularFile()) return skipLink(path, world);
+                if (rotating(path, world)) return FileVisitResult.CONTINUE;
                 String name = entryName(path);
                 long before = System.nanoTime();
                 long length = copy(path, name, world || name.startsWith("World/"));
@@ -133,7 +151,8 @@ final class BackupArchive {
             }
 
             @Override public FileVisitResult visitFileFailed(Path path, IOException failure) throws IOException {
-                if (ignored.contains(path)) return FileVisitResult.CONTINUE;
+                checkRunning();
+                if (ignored.contains(path) || rotating(path, world)) return FileVisitResult.CONTINUE;
                 throw failure;
             }
         });
@@ -154,17 +173,37 @@ final class BackupArchive {
     private long copy(Path path, String name, boolean required) throws IOException {
         // Locked plugin databases may fail on first read even if open() succeeded.
         // Never create a misleading zero-byte entry or continue after a partial ZIP write.
-        InputStream input = null;
+        InputStream input;
         int n;
-        try {
-            input = Files.newInputStream(path);
-            n = input.read(buffer);
-        } catch (IOException ex) {
-            if (input != null) input.close();
-            if (required || ex instanceof InterruptedIOException) throw ex;
-            skipped++;
-            log.warning("Skipped unreadable file " + name + ": " + ex.getMessage());
-            return -1;
+        for (int attempt = 0; ; attempt++) {
+            input = null;
+            try {
+                input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
+                n = input.read(buffer);
+                break;
+            } catch (IOException ex) {
+                if (input != null) input.close();
+                if (ex instanceof InterruptedIOException) throw ex;
+                if (!required) {
+                    skipped++;
+                    log.warning("Skipped unreadable file " + name + ": " + ex.getMessage());
+                    return -1;
+                }
+                // Retry only before creating the entry. A mid-stream failure must
+                // abort the entire ZIP, never splice data from two file versions.
+                if (attempt >= MAX_RETRIES) throw ex;
+                checkRunning();
+                if (attempt == 0 && retries < 8)
+                    log.warning("Retrying world file " + name + " (" + ex.getClass().getSimpleName() + ")");
+                retries++;
+                try {
+                    Thread.sleep(25L << attempt);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("Backup cancelled while opening " + name);
+                }
+                checkRunning();
+            }
         }
         long length = 0;
         try (InputStream in = input) {
@@ -184,7 +223,8 @@ final class BackupArchive {
     }
 
     private void summary() {
-        log.info("ZIP files=" + files + " bytes=" + bytes + " skipped=" + skipped);
+        log.info("ZIP files=" + files + " bytes=" + bytes + " skipped=" + skipped
+                + " rotationTemps=" + temporary + " worldReadRetries=" + retries);
         stats.entrySet().stream().sorted(Comparator.comparingLong(
                 (Map.Entry<String, Stats> e) -> e.getValue().nanos).reversed()).limit(8).forEach(e -> {
             Stats s = e.getValue();

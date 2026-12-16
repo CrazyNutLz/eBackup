@@ -1,12 +1,16 @@
 """Optional local integration test using the isolated GTNH fixture and a new loopback-only server."""
 from pathlib import Path
-import datetime, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
+import datetime, gzip, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT.parent / "PersonalDimensionProfiler/build/lab"
 RESTORE = ROOT.parent / "PersonalDimensionRollback/scripts/rollback.py"
 sys.path.insert(0, str(ROOT))
-from build import SERVER, ORIGINAL_JAR as ORIGINAL, ARTIFACT as BUILT
+from build import SERVER, ORIGINAL_JAR as ORIGINAL, ARTIFACT as BUILT, CORE_JAR
+
+HODGE = "--hodge" in sys.argv
+if HODGE and "--compare" in sys.argv:
+    raise SystemExit("Run --hodge separately from the upstream comparison")
 
 
 def write(path, content):
@@ -22,7 +26,14 @@ def setup(base):
     for name in ("config", "World", "mods", "falsepattern", "libraries"):
         shutil.copytree(SEED / name, lab / name, ignore=shutil.ignore_patterns(
             "NutMSPT.*", "LabFixture.jar", "PersonalDimensionProfiler-*.jar"))
-    for pattern in ("Crucible-*-server.jar", "forge-*-universal.jar", "minecraft_server*.jar",
+    core = CORE_JAR if CORE_JAR.is_file() else next(SEED.glob("Crucible-*-server.jar"))
+    shutil.copyfile(core, lab / core.name)
+    if HODGE:
+        shutil.copy(Path(os.environ["EBACKUP_HODGE"]).resolve(strict=True), lab / "mods")
+        config = (SERVER / "config/hodgepodge.cfg").read_text("utf8")
+        assert "B:threadedWorldDataSaving=true" in config
+        write(lab / "config/hodgepodge.cfg", config)
+    for pattern in ("forge-*-universal.jar", "minecraft_server*.jar",
                     "lwjgl3ify-forgePatches.jar", "crucible-java9args.txt", "Crucible.yml",
                     "bukkit.yml", "spigot.yml", "cauldron.yml", "eula.txt"):
         for file in SEED.glob(pattern):
@@ -50,7 +61,7 @@ def setup(base):
     return lab
 
 
-def verify(archive, lab, patched):
+def verify(archive, lab, patched, started_ms):
     spec = importlib.util.spec_from_file_location("rollback", RESTORE)
     rb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rb)
@@ -67,6 +78,18 @@ def verify(archive, lab, patched):
         if patched:
             assert all(not n.startswith("/") and "\\" not in n for n in names)
             assert "plugins/TestPlugin/locked.db" not in names
+            if HODGE:
+                assert not any(re.search(r"/\.[^/]+\.dat-(old-)?\d+\.tmp$", n) for n in names)
+                for folder in ["World"] + ["World/PERSONAL_DIM_%d" % i for i in range(1100, 1116)]:
+                    # Check in-archive NBT, not current live files or ZIP entry timestamps.
+                    level = gzip.decompress(z.read(folder + "/level.dat"))
+                    marker = b"\x04\x00\x0aLastPlayed"
+                    offset = level.index(marker) + len(marker)
+                    stamp = int.from_bytes(level[offset:offset+8], "big")
+                    assert started_ms <= stamp <= time.time_ns() // 1000000, (folder, stamp, started_ms)
+                    assert gzip.decompress(z.read(folder + "/level.dat_old")).startswith(b"\x0a")
+                assert z.read("World/PERSONAL_DIM_1100/brief-lock.dat") == b"recover"
+                print("PASS 17 current LastPlayed tags, 17 readable previous versions, no rotation files")
         for n in range(1100, 1116):
             rb.entries(z, n)
     rb.BACKUPS = archive.parent
@@ -103,7 +126,7 @@ def run(base, lab, jar, label):
             time.sleep(2)
             command("ebackup reload")
             wait("Reloaded eBackup!", 8)
-            if label == "repeat":
+            if label == "repeat" or (HODGE and label != "upstream"):
                 # Fail while a private world is paused, then retry in the same process.
                 directory = lab / "plugins/eBackup/backups"
                 previous = set(directory.glob("*.zip"))
@@ -120,9 +143,31 @@ def run(base, lab, jar, label):
                 finally:
                     kernel.CloseHandle(lock)
                     probe.unlink()
+            brief = lab / "World/PERSONAL_DIM_1100/brief-lock.dat"
+            handle_brief = None
+            handle_temp = None
+            if HODGE and label != "upstream":
+                # The exact staging filename from the production race. Opening this
+                # locked file would abort the run, even if the live writer is idle.
+                rotation = brief.with_name(".level.dat-old-2959510409066241391.tmp")
+                write(rotation, "not part of the backup")
+                handle_temp = exclusive(rotation)
+                write(brief, "recover")
+                handle_brief = exclusive(brief)
+            started_ms = time.time_ns() // 1000000
             start = time.monotonic()
-            command("ebackup backuplocal")
-            wait("Local backup complete!", 180)
+            try:
+                command("ebackup backuplocal")
+                if handle_brief is not None:
+                    wait("Retrying world file World/PERSONAL_DIM_1100/brief-lock.dat", 30)
+                    kernel.CloseHandle(handle_brief)
+                    handle_brief = None
+                wait("Local backup complete!", 180)
+            finally:
+                if handle_brief is not None:
+                    kernel.CloseHandle(handle_brief)
+                if handle_temp is not None:
+                    kernel.CloseHandle(handle_temp)
             seconds = time.monotonic() - start
         finally:
             if proc.poll() is None:
@@ -137,7 +182,13 @@ def run(base, lab, jar, label):
     assert archives and not list(archives[-1].parent.glob("*.part"))
     patched = label != "upstream"
     if patched: assert "Worlds saved=" in log() and "skipped=1" in log()
-    entries = verify(archives[-1], lab, patched)
+    if patched and HODGE:
+        assert "Hodgepodge world-data wait=enabled" in log()
+        assert "Failed to write data" not in log() and "level.dat-old-2959510409066241391.tmp" not in log()
+        assert re.search(r"rotationTemps=[1-9]\d* worldReadRetries=[1-4]\b", log())
+    elif patched:
+        assert "Hodgepodge world-data wait=absent" in log()
+    entries = verify(archives[-1], lab, patched, started_ms)
     print(label, round(seconds, 2), "s", entries, "entries", flush=True)
 
 
