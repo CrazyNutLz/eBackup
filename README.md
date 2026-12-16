@@ -1,4 +1,7 @@
 # eBackup
+
+GTNH 1.7.10 / Crucible dev-283 本地优化版 1.3.1-nut.1。见[部署与验证](部署与验证.md)。
+
 Simple and reliable backups for your spigot server! Supports FTP/SFTP!
 
 Feel free to fork and change for your own use.

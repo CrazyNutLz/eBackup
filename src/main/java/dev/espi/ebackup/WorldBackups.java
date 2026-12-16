@@ -1,0 +1,88 @@
+package dev.espi.ebackup;
+
+import org.bukkit.Bukkit;
+import org.bukkit.World;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Save and toggle Bukkit worlds on the server thread. Only the worker waits or touches the ZIP. */
+final class WorldBackups {
+    private final eBackup plugin;
+    private static final class Job {
+        final World world;
+        final File folder;
+        final String name;
+        Path path;
+        Job(World world) {
+            this.world = world;
+            folder = world.getWorldFolder();
+            name = world.getName();
+        }
+    }
+
+    WorldBackups(eBackup plugin) { this.plugin = plugin; }
+
+    private <T> T sync(Callable<T> action) throws Exception {
+        if (plugin.stopping) throw new CancellationException("Server stopping");
+        Future<T> future = Bukkit.getScheduler().callSyncMethod(plugin, action);
+        try {
+            for (;;) {
+                try {
+                    return future.get(1, TimeUnit.SECONDS);
+                } catch (TimeoutException pending) {
+                    if (plugin.stopping) throw new CancellationException("Server stopping");
+                }
+            }
+        } finally {
+            if (!future.isDone()) future.cancel(false);
+        }
+    }
+
+    void write(BackupArchive archive) throws Exception {
+        List<Job> jobs = sync(() -> {
+            List<Job> all = new ArrayList<>();
+            for (World world : Bukkit.getWorlds()) all.add(new Job(world));
+            return all;
+        });
+        for (Job job : jobs) job.path = job.folder.getCanonicalFile().toPath();
+        // Crucible nests dimensions inside World. Write children after their own save
+        // and before the parent traversal, which prunes already visited directories.
+        jobs.sort(Comparator.comparingInt((Job j) -> j.path.getNameCount()).reversed());
+        int count = 0;
+        long waited = 0;
+        Set<Path> scheduled = new HashSet<>();
+        try {
+            for (Job job : jobs) {
+                if (archive.excluded(job.path) || !scheduled.add(job.path)) continue;
+                long before = System.nanoTime();
+                sync(() -> {
+                    plugin.resumeWorld(true);
+                    if (Bukkit.getWorld(job.name) != job.world)
+                        throw new IOException("World changed during backup: " + job.name);
+                    plugin.wasAutoSave = job.world.isAutoSave();
+                    plugin.paused = job.world;
+                    job.world.save();
+                    if (plugin.wasAutoSave) job.world.setAutoSave(false);
+                    return null;
+                });
+                waited += System.nanoTime() - before;
+                archive.addWorld(job.path);
+                count++;
+            }
+        } finally {
+            // onDisable also restores the pending world if the scheduler is shutting down.
+            boolean interrupted = Thread.interrupted();
+            try {
+                if (!plugin.stopping) sync(() -> { plugin.resumeWorld(true); return null; });
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+        plugin.getLogger().info("Worlds saved=" + count + ", scheduler wait including saves=" +
+                waited / 1_000_000 + " ms");
+    }
+}

@@ -2,6 +2,7 @@ package dev.espi.ebackup;
 
 import org.bstats.bukkit.Metrics;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.ChatColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -43,6 +44,27 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
     // lock
     AtomicBoolean isInBackup = new AtomicBoolean(false);
     AtomicBoolean isInUpload = new AtomicBoolean(false);
+    volatile boolean stopping;
+    // Accessed only from main-thread tasks and onDisable.
+    World paused;
+    boolean wasAutoSave;
+
+    // Share a short lock with reload; never hold it while waiting for the server thread.
+    synchronized boolean tryStartBackup() {
+        return isEnabled() && !stopping && isInBackup.compareAndSet(false, true);
+    }
+
+    void resumeWorld(boolean checkIdentity) {
+        World previous = paused;
+        if (previous == null) return;
+        if (Bukkit.getWorld(previous.getName()) != previous) {
+            paused = null;
+            if (checkIdentity) throw new IllegalStateException("World changed during backup: " + previous.getName());
+            return;
+        }
+        if (previous.isAutoSave() != wasAutoSave) previous.setAutoSave(wasAutoSave);
+        paused = null;
+    }
 
     // config options
     String crontask, backupFormat, backupDateFormat;
@@ -80,9 +102,6 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
         } catch (IOException | InvalidConfigurationException e) {
             e.printStackTrace();
         }
-
-        // register events
-        getServer().getPluginManager().registerEvents(this, this);
 
         // load config data
         crontask = getConfig().getString("crontask");
@@ -133,12 +152,11 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
                     getLogger().warning("A backup was scheduled to happen now, but a backup was detected to be in progress. Skipping...");
                 } else if (onlyBackupIfPlayersWereOn && !playersWereOnSinceLastBackup.get()) {
                     getLogger().info("No players were detected to have joined since the last backup or server start, skipping backup...");
-                } else {
-                    BackupUtil.doBackup(true);
-
-                    if (Bukkit.getServer().getOnlinePlayers().size() == 0) {
-                        playersWereOnSinceLastBackup.set(false);
-                    }
+                } else if (BackupUtil.doBackup(true) && !stopping) {
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        if (Bukkit.getServer().getOnlinePlayers().isEmpty())
+                            playersWereOnSinceLastBackup.set(false);
+                    });
                 }
             }
         }, 20, 20);
@@ -146,6 +164,8 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
 
     @Override
     public void onEnable() {
+        stopping = false;
+        getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("Initializing eBackup...");
 
         try {
@@ -162,6 +182,8 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
 
     @Override
     public void onDisable() {
+        stopping = true;
+        resumeWorld(false);
         if (isInBackup.get() || isInUpload.get()) {
             getLogger().info("Any running tasks (uploads or backups) will now be cancelled due to the server shutdown.");
         }
@@ -193,26 +215,17 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
                 sender.sendMessage(ChatColor.AQUA + "> " + ChatColor.GRAY + "/ebackup reload - Reloads the plugin settings from the config.");
                 break;
             case "backup":
-                if (isInBackup.get()) {
-                    sender.sendMessage(ChatColor.RED + "A backup is currently in progress!");
-                } else {
-                    sender.sendMessage(ChatColor.GRAY + "Starting backup (check console logs for details)...");
-                    Bukkit.getScheduler().runTaskAsynchronously(getPlugin(), () -> {
-                        BackupUtil.doBackup(true);
-                        if (sender instanceof Player) {
-                            sender.sendMessage(ChatColor.GRAY + "Finished local backup!");
-                        }
-                    });
-                }
-                break;
             case "backuplocal":
                 if (isInBackup.get()) {
                     sender.sendMessage(ChatColor.RED + "A backup is currently in progress!");
                 } else {
+                    final boolean upload = "backup".equals(args[0]);
                     sender.sendMessage(ChatColor.GRAY + "Starting backup (check console logs for details)...");
-                    Bukkit.getScheduler().runTaskAsynchronously(getPlugin(), () -> {
-                        BackupUtil.doBackup(false);
-                        sender.sendMessage(ChatColor.GRAY + "Finished!");
+                    Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                        boolean ok = BackupUtil.doBackup(upload);
+                        if (!stopping) Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(ok
+                                ? ChatColor.GRAY + "Local backup complete. Check console for skipped files."
+                                : ChatColor.RED + "Backup failed or already running. Check console."));
                     });
                 }
                 break;
@@ -236,9 +249,15 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
                 BackupUtil.testUpload();
                 break;
             case "reload":
-                sender.sendMessage(ChatColor.GRAY + "Starting plugin reload...");
-                loadPlugin();
-                sender.sendMessage(ChatColor.GRAY + "Reloaded eBackup!");
+                synchronized (this) {
+                    if (isInBackup.get() || isInUpload.get()) {
+                        sender.sendMessage(ChatColor.RED + "Wait for the current backup or upload before reloading.");
+                        return true;
+                    }
+                    sender.sendMessage(ChatColor.GRAY + "Starting plugin reload...");
+                    loadPlugin();
+                    sender.sendMessage(ChatColor.GRAY + "Reloaded eBackup!");
+                }
                 break;
             default:
                 sender.sendMessage(ChatColor.AQUA + "Do /ebackup help for help!");
