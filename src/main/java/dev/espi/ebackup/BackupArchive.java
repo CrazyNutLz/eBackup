@@ -23,6 +23,7 @@ final class BackupArchive {
     private final Logger log;
     private final Set<Path> ignored = new HashSet<>(), visited = new HashSet<>();
     private final byte[] buffer = new byte[64 * 1024];
+    private final RegionSnapshot snapshot = new RegionSnapshot();
     private int entries, files, skipped, temporary, retries;
     private long bytes;
     private final Map<String, Stats> stats = new HashMap<>();
@@ -63,9 +64,27 @@ final class BackupArchive {
                 archive.checkRunning();
                 if (archive.files == 0) throw new IOException("Empty backup");
             }
-            // Inspect the central directory without inflating the entire backup a second time.
+            // Verify the actual closed archive before publication. ZipFile alone does not check CRC.
             try (ZipFile check = new ZipFile(tmp.toFile())) {
                 if (check.size() != archive.entries) throw new IOException("ZIP entry count mismatch");
+                Enumeration<? extends ZipEntry> entries = check.entries();
+                CRC32 crc = new CRC32();
+                while (entries.hasMoreElements()) {
+                    archive.checkRunning();
+                    ZipEntry entry = entries.nextElement();
+                    crc.reset();
+                    long length = 0;
+                    try (InputStream in = check.getInputStream(entry)) {
+                        int n;
+                        while ((n = in.read(archive.buffer)) != -1) {
+                            archive.checkRunning();
+                            crc.update(archive.buffer, 0, n);
+                            length += n;
+                        }
+                    }
+                    if (length != entry.getSize() || crc.getValue() != entry.getCrc())
+                        throw new IOException("ZIP verification failed: " + entry.getName());
+                }
             }
             archive.checkRunning();
             // Same folder, no REPLACE_EXISTING: a duplicate timestamp must not destroy an older ZIP.
@@ -170,6 +189,11 @@ final class BackupArchive {
         return root.relativize(path).toString().replace(File.separatorChar, '/');
     }
 
+    private static boolean region(Path path) {
+        return path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".mca")
+                && "region".equalsIgnoreCase(path.getParent().getFileName().toString());
+    }
+
     private long copy(Path path, String name, boolean required) throws IOException {
         // Locked plugin databases may fail on first read even if open() succeeded.
         // Never create a misleading zero-byte entry or continue after a partial ZIP write.
@@ -178,20 +202,24 @@ final class BackupArchive {
         for (int attempt = 0; ; attempt++) {
             input = null;
             try {
-                input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
+                if (region(path)) {
+                    input = snapshot.open(snapshot.capture(path, buffer));
+                } else {
+                    input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
+                }
                 n = input.read(buffer);
                 break;
             } catch (IOException ex) {
                 if (input != null) input.close();
                 if (ex instanceof InterruptedIOException) throw ex;
-                if (!required) {
+                if (!required && !region(path)) {
                     skipped++;
                     log.warning("Skipped unreadable file " + name + ": " + ex.getMessage());
                     return -1;
                 }
                 // Retry only before creating the entry. A mid-stream failure must
                 // abort the entire ZIP, never splice data from two file versions.
-                if (attempt >= MAX_RETRIES) throw ex;
+                if (attempt >= MAX_RETRIES) throw new IOException("Cannot capture " + name + ": " + ex, ex);
                 checkRunning();
                 if (attempt == 0 && retries < 8)
                     log.warning("Retrying world file " + name + " (" + ex.getClass().getSimpleName() + ")");
@@ -224,7 +252,7 @@ final class BackupArchive {
 
     private void summary() {
         log.info("ZIP files=" + files + " bytes=" + bytes + " skipped=" + skipped
-                + " rotationTemps=" + temporary + " worldReadRetries=" + retries);
+                + " rotationTemps=" + temporary + " worldReadRetries=" + retries + " regions=" + snapshot.regions + " chunks=" + snapshot.chunks);
         stats.entrySet().stream().sorted(Comparator.comparingLong(
                 (Map.Entry<String, Stats> e) -> e.getValue().nanos).reversed()).limit(8).forEach(e -> {
             Stats s = e.getValue();

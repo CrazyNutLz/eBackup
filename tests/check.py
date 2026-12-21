@@ -13,9 +13,16 @@ with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
     fixture.mkdir()
     cp = os.pathsep.join(map(str, (classes, ARTIFACT, core)))
     subprocess.run(["javac", "-encoding", "UTF-8", "-proc:none", "-cp", cp, "-d", str(classes),
-                    str(ROOT / "tests/ArchiveTest.java")], check=True)
+                    str(ROOT / "tests/ArchiveTest.java"), str(ROOT / "tests/RegionRace.java")], check=True)
     test = ["java", "-Xmx384m", "-Xverify:all", "-cp", cp, "dev.espi.ebackup.ArchiveTest"]
     subprocess.run([*test, str(fixture)], check=True)
+    race = [*test[:-1], "dev.espi.ebackup.RegionRace"]
+    if "--reproduce" in sys.argv:
+        from build import ORIGINAL_JAR, digest
+        assert digest(ORIGINAL_JAR) == "843cc3acd38181b1ea924326e5a90288f08cf65ab1f2b6095cbfa040f5594495"
+        subprocess.run([*race[:-2], cp.replace(str(ARTIFACT), str(ORIGINAL_JAR)),
+                        race[-1], str(Path(tmp) / "old"), "old"], check=True)
+    subprocess.run([*race, str(Path(tmp) / "new")], check=True)
     if "--large" in sys.argv:
         seed = ROOT.parent / "PersonalDimensionProfiler/build/lab/World/PERSONAL_DIM_1100"
         spec = importlib.util.spec_from_file_location("rollback", ROOT.parent / "PersonalDimensionRollback/scripts/rollback.py")

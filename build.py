@@ -24,8 +24,8 @@ def digest(path):
 
 
 def build(original, core):
-    if digest(original) != ORIGINAL:
-        raise ValueError("Expected the original EspiDev eBackup 1.3.1 JAR")
+    if digest(original) not in (ORIGINAL, "843cc3acd38181b1ea924326e5a90288f08cf65ab1f2b6095cbfa040f5594495"):
+        raise ValueError("Expected the original 1.3.1 or verified nut.2 dependency JAR")
     TARGET.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         work = Path(tmp)
@@ -45,7 +45,7 @@ def build(original, core):
         with zipfile.ZipFile(original) as base, zipfile.ZipFile(built, "w", zipfile.ZIP_DEFLATED) as out:
             for info in base.infolist():
                 name = info.filename
-                if name in ("plugin.yml", "config.yml") or name.startswith("META-INF/maven/net.espi.ebackup/"):
+                if name in ("plugin.yml", "config.yml", "META-INF/eBackup-LICENSE") or name.startswith("META-INF/maven/net.espi.ebackup/"):
                     continue
                 if name.startswith(PACKAGE) and not name.startswith(PACKAGE + "bukkit/"):
                     continue

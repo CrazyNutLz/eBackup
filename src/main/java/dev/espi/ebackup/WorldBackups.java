@@ -4,6 +4,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 
 import java.io.File;
+import java.io.InterruptedIOException;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
@@ -44,6 +45,10 @@ final class WorldBackups {
 
     void write(BackupArchive archive) throws Exception {
         if (Bukkit.isPrimaryThread()) throw new IllegalStateException("Backup requires a worker");
+        Class<?> io = Class.forName("net.minecraft.world.storage.ThreadedFileIOBase", true,
+                Bukkit.getServer().getClass().getClassLoader());
+        Object writer = io.getField("field_75741_a").get(null);
+        java.lang.reflect.Method busy = io.getMethod("nutHasPendingWrites");
         WorldDataWait saver = WorldDataWait.detect(Bukkit.getServer().getClass().getClassLoader());
         plugin.getLogger().info("Hodgepodge world-data wait=" + (saver == null ? "absent" : "enabled"));
         List<Job> jobs = sync(() -> {
@@ -56,7 +61,7 @@ final class WorldBackups {
         // and before the parent traversal, which prunes already visited directories.
         jobs.sort(Comparator.comparingInt((Job j) -> j.path.getNameCount()).reversed());
         int count = 0;
-        long waited = 0, ioWait = 0;
+        long waited = 0, ioWait = 0, chunkWait = 0;
         Set<Path> scheduled = new HashSet<>();
         try {
             for (Job job : jobs) {
@@ -78,6 +83,15 @@ final class WorldBackups {
                     saver.await(job.name, () -> !plugin.stopping, 30000);
                     ioWait += System.nanoTime() - start;
                 }
+                // A momentary idle queue is not a lock. Still verify each captured image.
+                long drain = System.nanoTime();
+                while ((Boolean) busy.invoke(writer)) {
+                    if (plugin.stopping) throw new InterruptedIOException("Stopping");
+                    if (System.nanoTime() - drain >= TimeUnit.SECONDS.toNanos(30))
+                        throw new IOException("Chunk writer busy after saving " + job.name);
+                    Thread.sleep(10);
+                }
+                chunkWait += System.nanoTime() - drain;
                 archive.addWorld(job.path);
                 count++;
             }
@@ -91,6 +105,6 @@ final class WorldBackups {
             }
         }
         plugin.getLogger().info("Worlds saved=" + count + ", scheduler wait including saves=" +
-                waited / 1_000_000 + " ms, world-data wait=" + ioWait / 1_000_000 + " ms");
+                waited / 1_000_000 + " ms, world-data wait=" + ioWait / 1_000_000 + " ms, chunk wait=" + chunkWait / 1_000_000 + " ms");
     }
 }
