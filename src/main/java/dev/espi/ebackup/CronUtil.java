@@ -32,6 +32,10 @@ public class CronUtil {
     static ZonedDateTime nextExecution;
 
     public static void checkCron() {
+        checkCron(eBackup.getPlugin().crontask);
+    }
+
+    static synchronized void checkCron(String expression) {
         CronDefinition cronDefinition = CronDefinitionBuilder.defineCron()
                 .withSeconds().and()
                 .withMinutes().and()
@@ -45,16 +49,17 @@ public class CronUtil {
                 .instance();
 
         CronParser parser = new CronParser(cronDefinition);
-        cron = parser.parse(eBackup.getPlugin().crontask);
-        cron.validate();
-
-        eBackup.getPlugin().getLogger().info("Configured the cron task to be: " + CronDescriptor.instance(Locale.UK).describe(cron));
-
-        executionTime = ExecutionTime.forCron(cron);
-        nextExecution = executionTime.nextExecution(ZonedDateTime.now()).get();
+        com.cronutils.model.Cron candidate = parser.parse(expression);
+        candidate.validate();
+        ExecutionTime schedule = ExecutionTime.forCron(candidate);
+        ZonedDateTime next = schedule.nextExecution(ZonedDateTime.now()).get();
+        eBackup.getPlugin().getLogger().info("Configured the cron task to be: " + CronDescriptor.instance(Locale.UK).describe(candidate));
+        cron = candidate;
+        executionTime = schedule;
+        nextExecution = next;
     }
 
-    public static boolean run() {
+    public static synchronized boolean run() {
         ZonedDateTime time = ZonedDateTime.now();
         if (nextExecution.isBefore(time)) {
             nextExecution = executionTime.nextExecution(time).get();

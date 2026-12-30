@@ -10,7 +10,7 @@ import java.util.function.Consumer;
  * The existing backup admission and upload policy remain the sole decision makers.
  */
 final class BackupStatus {
-    private static final String VERSION = "1.3.1-nut.4-nsm.1";
+    private static final String VERSION = "1.3.1-nut.4-nsm.2";
     // High bits count submitted uploads, low bits count workers. An upload transitions
     // in one atomic operation, even when execution starts before submission returns.
     private static final long QUEUED = 1L << 32;

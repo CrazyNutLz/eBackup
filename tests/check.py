@@ -17,6 +17,17 @@ with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
                     str(ROOT / "tests/BackupStatusTest.java")], check=True)
     test = ["java", "-Xmx384m", "-Xverify:all", "-cp", cp, "dev.espi.ebackup.ArchiveTest"]
     subprocess.run([*test[:-1], "dev.espi.ebackup.BackupStatusTest"], check=True)
+    if "--config" in sys.argv:
+        libraries = Path(os.environ["EBACKUP_TEST_LIBRARIES"]).resolve(strict=True)
+        jars = [libraries / path for path in (
+            "org/yaml/snakeyaml/1.9/snakeyaml-1.9.jar", "commons-lang/commons-lang/2.6/commons-lang-2.6.jar",
+            "com/google/guava/guava/20.0/guava-20.0.jar")]
+        config_cp = os.pathsep.join([cp] + [str(p.resolve(strict=True)) for p in jars])
+        (classes / "config.yml").write_text("wrong-source: true\n", encoding="utf8")
+        subprocess.run(["javac", "-proc:none", "-encoding", "UTF-8", "-cp", config_cp, "-d", str(classes),
+                        str(ROOT / "tests/BackupConfigTest.java")], check=True)
+        subprocess.run(["java", "-Xmx192m", "-Xverify:all", "-cp", config_cp, "dev.espi.ebackup.BackupConfigTest",
+                        str(ARTIFACT), str(Path(tmp) / "config-test")], check=True)
     subprocess.run([*test, str(fixture)], check=True)
     race = [*test[:-1], "dev.espi.ebackup.RegionRace"]
     if "--reproduce" in sys.argv:

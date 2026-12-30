@@ -8,6 +8,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.event.EventHandler;
@@ -46,18 +47,19 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
     AtomicBoolean isInUpload = new AtomicBoolean(false);
     final BackupStatus status = new BackupStatus();
     volatile boolean stopping;
+    private volatile boolean configured;
     // Accessed only from main-thread tasks and onDisable.
     World paused;
     boolean wasAutoSave;
 
     /** Main-thread observation only. This does not authorize a stop or reserve an idle interval. */
     public String nutSnapshotV1() {
-        return status.snapshot(stopping, isInBackup.get(), paused != null && wasAutoSave);
+        return configured ? status.snapshot(stopping, isInBackup.get(), paused != null && wasAutoSave) : null;
     }
 
     // Share a short lock with reload; never hold it while waiting for the server thread.
     synchronized boolean tryStartBackup() {
-        if (!isEnabled() || stopping || !isInBackup.compareAndSet(false, true)) return false;
+        if (!configured || !isEnabled() || stopping || !isInBackup.compareAndSet(false, true)) return false;
         status.begin();
         return true;
     }
@@ -96,64 +98,56 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
     AtomicBoolean playersWereOnSinceLastBackup = new AtomicBoolean(false);
 
     // called on reload and when the plugin first loads
-    public void loadPlugin() {
-        ignoredFiles.clear();
-
-        saveDefaultConfig();
-        getConfig().options().copyDefaults(true);
-
-        if (!getDataFolder().exists())
-            getDataFolder().mkdir();
-
+    public synchronized void loadPlugin() {
+        final YamlConfiguration config;
         try {
-            getConfig().load(getDataFolder() + "/config.yml");
-        } catch (IOException | InvalidConfigurationException e) {
-            e.printStackTrace();
+            config = BackupConfig.load(getFile(), getDataFolder(), !configured);
+            File destination = new File(config.getString("backup-path"));
+            if (!destination.isDirectory() && !destination.mkdir() && !destination.isDirectory())
+                throw new IOException("Invalid backup directory");
+            CronUtil.checkCron(config.getString("crontask"));
+        } catch (IOException | InvalidConfigurationException | RuntimeException e) {
+            // Never log YAML fragments or credentials.
+            throw new IllegalStateException("Check eBackup config.yml, backup directory and cron schedule");
         }
 
+        ignoredFiles.clear();
         // load config data
-        crontask = getConfig().getString("crontask");
-        backupFormat = getConfig().getString("backup-format");
-        backupDateFormat = getConfig().getString("backup-date-format");
-        backupPath = new File(getConfig().getString("backup-path"));
-        maxBackups = getConfig().getInt("max-backups");
-        onlyBackupIfPlayersWereOn = getConfig().getBoolean("only-backup-if-players-were-on");
-        deleteAfterUpload = getConfig().getBoolean("delete-after-upload");
-        compressionLevel = getConfig().getInt("compression-level");
-        if (!getConfig().contains("compression-level") || compressionLevel > 9 || compressionLevel < 0) {
+        crontask = config.getString("crontask");
+        backupFormat = config.getString("backup-format");
+        backupDateFormat = config.getString("backup-date-format");
+        backupPath = new File(config.getString("backup-path"));
+        maxBackups = config.getInt("max-backups");
+        onlyBackupIfPlayersWereOn = config.getBoolean("only-backup-if-players-were-on");
+        deleteAfterUpload = config.getBoolean("delete-after-upload");
+        compressionLevel = config.getInt("compression-level");
+        if (!config.contains("compression-level") || compressionLevel > 9 || compressionLevel < 0) {
             if (compressionLevel > 9 || compressionLevel < 0) {
                 getLogger().warning("Invalid compression level set! Must be between 0-9. Defaulting to 4.");
             }
             compressionLevel = 4;
         }
 
-        ftpEnable = getConfig().getBoolean("ftp.enable");
-        ftpType = getConfig().getString("ftp.type");
-        ftpHost = getConfig().getString("ftp.host");
-        ftpPort = getConfig().getInt("ftp.port");
-        ftpUser = getConfig().getString("ftp.user");
-        ftpPass = getConfig().getString("ftp.pass");
-        useSftpKeyAuth = getConfig().getBoolean("ftp.use-key-auth");
-        sftpPrivateKeyPath = getConfig().getString("ftp.private-key");
-        sftpPrivateKeyPassword = getConfig().getString("ftp.private-key-password");
-        ftpPath = getConfig().getString("ftp.path");
-        backupPluginJars = getConfig().getBoolean("backup.pluginjars");
-        backupPluginConfs = getConfig().getBoolean("backup.pluginconfs");
-        filesToIgnore = getConfig().getStringList("backup.ignore");
+        ftpEnable = config.getBoolean("ftp.enable");
+        ftpType = config.getString("ftp.type");
+        ftpHost = config.getString("ftp.host");
+        ftpPort = config.getInt("ftp.port");
+        ftpUser = config.getString("ftp.user");
+        ftpPass = config.getString("ftp.pass");
+        useSftpKeyAuth = config.getBoolean("ftp.use-key-auth");
+        sftpPrivateKeyPath = config.getString("ftp.private-key");
+        sftpPrivateKeyPassword = config.getString("ftp.private-key-password");
+        ftpPath = config.getString("ftp.path");
+        backupPluginJars = config.getBoolean("backup.pluginjars");
+        backupPluginConfs = config.getBoolean("backup.pluginconfs");
+        filesToIgnore = config.getStringList("backup.ignore");
         for (String s : filesToIgnore) {
             ignoredFiles.add(new File(s));
         }
 
-        // make sure backup location exists
-        if (!backupPath.exists())
-            backupPath.mkdir();
-
-        // stop cron task if it is running
-        if (bukkitCronTask != null)
-            bukkitCronTask.cancel();
-
-        // start cron task
-        CronUtil.checkCron();
+        // The existing timer consults CronUtil on each pass. Do not replace a working
+        // timer on reload or create two callbacks for the same scheduled instant.
+        if (bukkitCronTask != null) return;
         bukkitCronTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
             if (CronUtil.run()) {
                 if (isInBackup.get()) {
@@ -173,17 +167,24 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
     @Override
     public void onEnable() {
         stopping = false;
-        getServer().getPluginManager().registerEvents(this, this);
+        configured = false;
         getLogger().info("Initializing eBackup...");
-
         try {
-            Metrics metrics = new Metrics(this);
-        } catch (NoClassDefFoundError ignored) {
-            // ignore if metrics is broken for old versions
+            loadPlugin();
+            getServer().getPluginManager().registerEvents(this, this);
+            this.getCommand("ebackup").setExecutor(this);
+            try {
+                new Metrics(this);
+            } catch (NoClassDefFoundError ignored) {
+                // Metrics are optional on legacy servers.
+            }
+            configured = true;
+        } catch (RuntimeException | LinkageError e) {
+            configured = false;
+            getLogger().severe("Could not initialize eBackup. Check config.yml, backup directory and cron schedule. Disabling backups.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
         }
-        this.getCommand("ebackup").setExecutor(this);
-
-        loadPlugin();
 
         getLogger().info("Plugin initialized!");
     }
@@ -196,6 +197,7 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
             getLogger().info("Any running tasks (uploads or backups) will now be cancelled due to the server shutdown.");
         }
         Bukkit.getScheduler().cancelTasks(this);
+        bukkitCronTask = null;
 
         getLogger().info("Disabled eBackup!");
     }
@@ -207,6 +209,10 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (!configured || stopping) {
+            sender.sendMessage(ChatColor.RED + "eBackup unavailable.");
+            return true;
+        }
         if (args.length == 0) {
             sender.sendMessage(ChatColor.AQUA + "Do /ebackup help for help!");
             return true;
@@ -263,7 +269,12 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
                         return true;
                     }
                     sender.sendMessage(ChatColor.GRAY + "Starting plugin reload...");
-                    loadPlugin();
+                    try {
+                        loadPlugin();
+                    } catch (IllegalStateException e) {
+                        sender.sendMessage(ChatColor.RED + "Reload failed. Check config.yml, backup directory and cron schedule.");
+                        return true;
+                    }
                     sender.sendMessage(ChatColor.GRAY + "Reloaded eBackup!");
                 }
                 break;
