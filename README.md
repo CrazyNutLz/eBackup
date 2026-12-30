@@ -1,5 +1,7 @@
 # eBackup for Crucible
 
+[1.3.1-nut.4-nsm.1 只读摘要与隔离验证](NSM.md) · 本分支是联调版本，以下为原 nut.3 基线。
+
 GTNH 1.7.10 / Crucible Nut d88cd04 本地优化版 1.3.1-nut.3。见[部署与验证](部署与验证.md)。
 
 This unofficial fork of [EspiDev/eBackup](https://github.com/EspiDev/eBackup/tree/6f4beab) targets servers with nested dimensions and many small files. It keeps the original plugin name, commands, configuration keys, and ZIP layout.
