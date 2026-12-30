@@ -60,6 +60,7 @@ public class BackupUtil {
         eBackup plugin = eBackup.getPlugin();
         if (plugin == null || !plugin.tryStartBackup()) return false;
         long start = System.nanoTime();
+        boolean localOk = false;
         try {
             plugin.getLogger().info("Starting backup...");
             WorldBackups worlds = new WorldBackups(plugin);
@@ -82,12 +83,14 @@ public class BackupUtil {
             plugin.getLogger().info("Local backup complete! " + name + " in " +
                     (System.nanoTime() - start) / 1_000_000 + " ms; skipped=" + skipped);
             prune(dest, plugin.maxBackups, plugin.backupFormat, plugin.backupDateFormat, plugin.getLogger());
+            localOk = true;
             if (uploadToServer && plugin.ftpEnable) uploadTask(dest.getPath(), false);
             return true;
         } catch (Exception ex) {
             plugin.getLogger().log(java.util.logging.Level.SEVERE, "Backup failed", ex);
             return false;
         } finally {
+            plugin.status.finish(localOk);
             plugin.isInBackup.set(false);
         }
     }
@@ -116,9 +119,10 @@ public class BackupUtil {
         }
 
         eBackup.getPlugin().getLogger().info(String.format("Starting upload of %s to %s server...", fileName, isSFTP ? "SFTP" : "FTP"));
-        Bukkit.getScheduler().runTaskAsynchronously(eBackup.getPlugin(), () -> {
+        eBackup owner = eBackup.getPlugin();
+        owner.status.submit(true, action -> Bukkit.getScheduler().runTaskAsynchronously(owner, action), () -> {
             try {
-                eBackup.getPlugin().isInUpload.set(true);
+                owner.isInUpload.set(true);
 
                 File f = new File(fileName);
                 if (isSFTP) {
@@ -138,7 +142,7 @@ public class BackupUtil {
                 e.printStackTrace();
                 eBackup.getPlugin().getLogger().info("Upload of " + fileName + " has failed.");
             } finally {
-                eBackup.getPlugin().isInUpload.set(false);
+                owner.isInUpload.set(false);
             }
         });
     }

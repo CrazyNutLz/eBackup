@@ -63,6 +63,7 @@ final class WorldBackups {
         int count = 0;
         long waited = 0, ioWait = 0, chunkWait = 0;
         Set<Path> scheduled = new HashSet<>();
+        plugin.status.copying();
         try {
             for (Job job : jobs) {
                 if (archive.excluded(job.path) || !scheduled.add(job.path)) continue;
@@ -97,6 +98,7 @@ final class WorldBackups {
             }
         } finally {
             // onDisable also restores the pending world if the scheduler is shutting down.
+            plugin.status.restoring();
             boolean interrupted = Thread.interrupted();
             try {
                 if (!plugin.stopping) sync(() -> { plugin.resumeWorld(true); return null; });
@@ -104,6 +106,7 @@ final class WorldBackups {
                 if (interrupted) Thread.currentThread().interrupt();
             }
         }
+        plugin.status.copying();
         plugin.getLogger().info("Worlds saved=" + count + ", scheduler wait including saves=" +
                 waited / 1_000_000 + " ms, world-data wait=" + ioWait / 1_000_000 + " ms, chunk wait=" + chunkWait / 1_000_000 + " ms");
     }

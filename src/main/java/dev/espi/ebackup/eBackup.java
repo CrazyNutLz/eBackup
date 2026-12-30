@@ -44,14 +44,22 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
     // lock
     AtomicBoolean isInBackup = new AtomicBoolean(false);
     AtomicBoolean isInUpload = new AtomicBoolean(false);
+    final BackupStatus status = new BackupStatus();
     volatile boolean stopping;
     // Accessed only from main-thread tasks and onDisable.
     World paused;
     boolean wasAutoSave;
 
+    /** Main-thread observation only. This does not authorize a stop or reserve an idle interval. */
+    public String nutSnapshotV1() {
+        return status.snapshot(stopping, isInBackup.get(), paused != null && wasAutoSave);
+    }
+
     // Share a short lock with reload; never hold it while waiting for the server thread.
     synchronized boolean tryStartBackup() {
-        return isEnabled() && !stopping && isInBackup.compareAndSet(false, true);
+        if (!isEnabled() || stopping || !isInBackup.compareAndSet(false, true)) return false;
+        status.begin();
+        return true;
     }
 
     void resumeWorld(boolean checkIdentity) {
@@ -221,7 +229,7 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
                 } else {
                     final boolean upload = "backup".equals(args[0]);
                     sender.sendMessage(ChatColor.GRAY + "Starting backup (check console logs for details)...");
-                    Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                    status.submit(false, action -> Bukkit.getScheduler().runTaskAsynchronously(this, action), () -> {
                         boolean ok = BackupUtil.doBackup(upload);
                         if (!stopping) Bukkit.getScheduler().runTask(this, () -> sender.sendMessage(ok
                                 ? ChatColor.GRAY + "Local backup complete. Check console for skipped files."

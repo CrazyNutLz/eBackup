@@ -13,8 +13,10 @@ with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
     fixture.mkdir()
     cp = os.pathsep.join(map(str, (classes, ARTIFACT, core)))
     subprocess.run(["javac", "-encoding", "UTF-8", "-proc:none", "-cp", cp, "-d", str(classes),
-                    str(ROOT / "tests/ArchiveTest.java"), str(ROOT / "tests/RegionRace.java")], check=True)
+                    str(ROOT / "tests/ArchiveTest.java"), str(ROOT / "tests/RegionRace.java"),
+                    str(ROOT / "tests/BackupStatusTest.java")], check=True)
     test = ["java", "-Xmx384m", "-Xverify:all", "-cp", cp, "dev.espi.ebackup.ArchiveTest"]
+    subprocess.run([*test[:-1], "dev.espi.ebackup.BackupStatusTest"], check=True)
     subprocess.run([*test, str(fixture)], check=True)
     race = [*test[:-1], "dev.espi.ebackup.RegionRace"]
     if "--reproduce" in sys.argv:

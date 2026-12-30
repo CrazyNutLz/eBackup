@@ -24,6 +24,9 @@ def digest(path):
 
 
 def build(original, core):
+    status = (ROOT / "src/main/java/dev/espi/ebackup/BackupStatus.java").read_text("utf-8")
+    if f'private static final String VERSION = "{VERSION}";' not in status:
+        raise ValueError("Snapshot and plugin versions differ")
     if digest(original) not in (ORIGINAL, "843cc3acd38181b1ea924326e5a90288f08cf65ab1f2b6095cbfa040f5594495"):
         raise ValueError("Expected the original 1.3.1 or verified nut.2 dependency JAR")
     TARGET.mkdir(exist_ok=True)
