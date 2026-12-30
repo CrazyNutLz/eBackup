@@ -149,19 +149,28 @@ public class eBackup extends JavaPlugin implements CommandExecutor, Listener {
         // timer on reload or create two callbacks for the same scheduled instant.
         if (bukkitCronTask != null) return;
         bukkitCronTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
-            if (CronUtil.run()) {
-                if (isInBackup.get()) {
-                    getLogger().warning("A backup was scheduled to happen now, but a backup was detected to be in progress. Skipping...");
-                } else if (onlyBackupIfPlayersWereOn && !playersWereOnSinceLastBackup.get()) {
-                    getLogger().info("No players were detected to have joined since the last backup or server start, skipping backup...");
-                } else if (BackupUtil.doBackup(true) && !stopping) {
-                    Bukkit.getScheduler().runTask(this, () -> {
-                        if (Bukkit.getServer().getOnlinePlayers().isEmpty())
-                            playersWereOnSinceLastBackup.set(false);
-                    });
-                }
+            if (scheduledBackupDue() && BackupUtil.doBackup(true) && !stopping) {
+                Bukkit.getScheduler().runTask(this, () -> {
+                    if (Bukkit.getServer().getOnlinePlayers().isEmpty())
+                        playersWereOnSinceLastBackup.set(false);
+                });
             }
         }, 20, 20);
+    }
+
+    // A reload must publish the schedule and player policy together. Never
+    // hold this lock over the backup itself or any waits for the main thread.
+    private synchronized boolean scheduledBackupDue() {
+        if (!configured || stopping || !CronUtil.run()) return false;
+        if (isInBackup.get()) {
+            getLogger().warning("A backup was scheduled to happen now, but a backup was detected to be in progress. Skipping...");
+            return false;
+        }
+        if (onlyBackupIfPlayersWereOn && !playersWereOnSinceLastBackup.get()) {
+            getLogger().info("No players were detected to have joined since the last backup or server start, skipping backup...");
+            return false;
+        }
+        return true;
     }
 
     @Override

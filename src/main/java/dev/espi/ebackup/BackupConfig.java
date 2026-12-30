@@ -49,6 +49,13 @@ final class BackupConfig {
         }
         if (!config.isList("backup.ignore") || !config.isInt("max-backups"))
             throw new InvalidConfigurationException("Missing eBackup exclusions or retention");
+        // YamlConfiguration otherwise returns false for a missing boolean. Retain
+        // the three true defaults from our bundled configuration in memory only.
+        for (String key : new String[]{"backup.pluginjars", "backup.pluginconfs", "only-backup-if-players-were-on"}) {
+            if (!config.contains(key)) config.set(key, true);
+            else if (!config.isBoolean(key))
+                throw new InvalidConfigurationException("Invalid eBackup switch: " + key);
+        }
         new SimpleDateFormat(config.getString("backup-date-format"));
         return config;
     }
